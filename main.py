@@ -4,6 +4,10 @@ import logging
 import os
 import shutil
 import tempfile
+import json
+import time
+import uuid
+import sqlite3
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -30,6 +34,29 @@ download_semaphore = asyncio.Semaphore(DOWNLOAD_LIMIT)
 app = Client("songplayrobot", api_id=Config.API_ID, api_hash=Config.API_HASH,
              bot_token=Config.BOT_TOKEN, workdir=Config.SESSION_LOCATION)
 
+
+AUDIT_DB = Path(Config.SESSION_LOCATION) / "download_audit.sqlite3"
+
+def audit(event, request_id, user_id, chat_id, username, title=None, delivered_chat_id=None):
+    try:
+        with sqlite3.connect(AUDIT_DB) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS audit (ts REAL, event TEXT, request_id TEXT, user_id INTEGER, chat_id INTEGER, username TEXT, title TEXT, delivered_chat_id INTEGER)")
+            db.execute("DELETE FROM audit WHERE ts < ?", (time.time() - 7 * 86400,))
+            db.execute("INSERT INTO audit VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (time.time(), event, request_id, user_id, chat_id, username, title, delivered_chat_id))
+        logger.info("download_audit event=%s request=%s", event, request_id)
+    except Exception:
+        logger.exception("下載稽核紀錄寫入失敗")
+
+async def audit_cleanup():
+    while True:
+        try:
+            if AUDIT_DB.exists():
+                with sqlite3.connect(AUDIT_DB) as db:
+                    db.execute("DELETE FROM audit WHERE ts < ?", (time.time() - 7 * 86400,))
+        except Exception:
+            logger.exception("下載稽核清理失敗")
+        await asyncio.sleep(3600)
 
 def _is_url(value: str) -> bool:
     try:
@@ -146,6 +173,14 @@ async def cookie_check_handler(client, message):
 
 @app.on_message(filters.command("s") & filters.private)
 async def search_and_download(client, message):
+    user = message.from_user
+    chat_id = message.chat.id
+    request_id = uuid.uuid4().hex
+    if user is None or user.id != chat_id:
+        logger.warning("拒絕不符合私人聊天室隔離規則的下載請求")
+        return
+    user_id = user.id
+    username = user.username or ""
     query = " ".join(message.command[1:]).strip()
     if not query:
         await client.send_message(
@@ -154,9 +189,11 @@ async def search_and_download(client, message):
         )
         return
 
+    audit("requested", request_id, user_id, chat_id, username)
+    title = None
     temp_dir = None
     status = await client.send_message(
-        chat_id=message.chat.id,
+        chat_id=chat_id,
         text="🔎 正在搜尋歌曲，請稍候……",
     )
 
@@ -171,8 +208,10 @@ async def search_and_download(client, message):
                        f'{html.escape(title)}</a>')
 
             await status.edit_text("📤 下載完成，正在傳送音訊……")
-            await client.send_audio(
-                chat_id=message.chat.id,
+            if message.chat.id != user_id or chat_id != user_id:
+                raise RuntimeError("私人聊天室驗證失敗")
+            delivered = await client.send_audio(
+                chat_id=chat_id,
                 audio=audio_path,
                 caption=caption,
                 parse_mode=ParseMode.HTML,
@@ -181,6 +220,11 @@ async def search_and_download(client, message):
                 duration=duration,
                 performer=(info.get("artist") or info.get("uploader") or "")[:64],
             )
+
+            audit("delivered", request_id, user_id, chat_id, username, title, delivered.chat.id)
+            if delivered.chat.id != chat_id:
+                logger.error("歌曲傳送對象異常 request=%s", request_id)
+                return
 
             # Remove the status and original command only after audio delivery succeeds.
             try:
@@ -195,6 +239,7 @@ async def search_and_download(client, message):
                 logger.warning("無法刪除使用者下載指令：%s", delete_exc)
 
         except Exception as exc:
+            audit("failed", request_id, user_id, chat_id, username, title)
             logger.exception("歌曲處理失敗")
             error_text = str(exc).strip().replace("<", "‹").replace(">", "›")
             if len(error_text) > 700:
@@ -208,7 +253,7 @@ async def search_and_download(client, message):
                 await status.edit_text(failure_text, parse_mode=ParseMode.HTML)
             except Exception:
                 await client.send_message(
-                    chat_id=message.chat.id,
+                    chat_id=chat_id,
                     text=failure_text,
                     parse_mode=ParseMode.HTML,
                 )
@@ -218,4 +263,14 @@ async def search_and_download(client, message):
 
 if __name__ == "__main__":
     logger.info("SongPlayRoBot 啟動中……")
-    app.run()
+    async def run_bot():
+        from pyrogram import idle
+        await app.start()
+        cleanup_task = asyncio.create_task(audit_cleanup())
+        try:
+            await idle()
+        finally:
+            cleanup_task.cancel()
+            await asyncio.gather(cleanup_task, return_exceptions=True)
+            await app.stop()
+    app.run(run_bot())
