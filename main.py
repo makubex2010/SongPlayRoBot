@@ -150,7 +150,8 @@ async def help_handler(client, message):
         "/s 歌曲名稱 — 搜尋並下載 YouTube 音訊\n"
         "/s YouTube網址 — 下載指定影片音訊\n"
         "/ping — 檢查機器人狀態\n"
-        "/cookie_check — 檢查 Cookies 設定\n"
+        "/cookie_check — 管理員檢查 Cookies 設定\n"
+        "/ytdlp_version — 管理員查詢版本\n"
         "/help — 顯示說明\n\n"
         "Cookies 為選填；部分受限制影片仍可能需要有效 Cookies。"
     )
@@ -163,12 +164,20 @@ async def ping_handler(client, message):
 
 @app.on_message(filters.command("cookie_check") & filters.private)
 async def cookie_check_handler(client, message):
-    if Config.COOKIES.strip():
-        await message.reply_text("✅ 已設定 YouTube Cookies。")
-    else:
-        await message.reply_text(
-            "ℹ️ 尚未設定 Cookies。公開影片可先直接下載；遇到年齡、地區或登入限制時，可能需要有效 Cookies。"
-        )
+    admin_id = os.getenv("ADMIN_USER_ID", "").strip()
+    if not message.from_user or str(message.from_user.id) != admin_id:
+        await message.reply_text("此功能僅供管理員使用。")
+        return
+    configured = bool(Config.COOKIES.strip())
+    await message.reply_text("Cookies 已設定（未驗證有效性）。" if configured else "尚未設定 Cookies。")
+
+@app.on_message(filters.command("ytdlp_version") & filters.private)
+async def ytdlp_version_handler(client, message):
+    if not message.from_user or str(message.from_user.id) != os.getenv("ADMIN_USER_ID", "").strip():
+        await message.reply_text("此功能僅供管理員使用。")
+        return
+    await message.reply_text(f"yt-dlp 目前版本：{yt_dlp.version.__version__}")
+
 
 
 @app.on_message(filters.command("s") & filters.private)
@@ -240,15 +249,19 @@ async def search_and_download(client, message):
 
         except Exception as exc:
             audit("failed", request_id, user_id, chat_id, username, title)
-            logger.exception("歌曲處理失敗")
-            error_text = str(exc).strip().replace("<", "‹").replace(">", "›")
-            if len(error_text) > 700:
-                error_text = error_text[:700] + "…"
-            failure_text = (
-                "❌ 歌曲處理失敗。\n"
-                f"<code>{html.escape(error_text)}</code>\n\n"
-                "請確認網址或歌曲名稱正確；若影片有存取限制，請檢查 Cookies。"
-            )
+            logger.warning("歌曲處理失敗 request=%s type=%s", request_id, type(exc).__name__)
+            error_text = str(exc).lower()
+            if "sign in to confirm" in error_text or "login required" in error_text:
+                reason = "YouTube 要求登入驗證，目前無法取得此影片。請稍後再試或聯絡管理員。"
+            elif "429" in error_text:
+                reason = "服務請求過於頻繁，請稍後再試。"
+            elif "403" in error_text:
+                reason = "影片存取遭拒，請確認影片是否可正常觀看。"
+            elif "requested format is not available" in error_text:
+                reason = "目前沒有可用的音訊格式。"
+            else:
+                reason = "無法處理此歌曲，請確認網址或歌曲名稱，或稍後再試。"
+            failure_text = "❌ 歌曲處理失敗。\n" + reason
             try:
                 await status.edit_text(failure_text, parse_mode=ParseMode.HTML)
             except Exception:
