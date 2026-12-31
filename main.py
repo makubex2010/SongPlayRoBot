@@ -79,7 +79,10 @@ def _download_audio(query: str):
     }
     cookie_file = Path(Config.COOKIES_FILE).expanduser()
     if cookie_file.is_file() and cookie_file.stat().st_size > 0:
-        options["cookiefile"] = str(cookie_file)
+        # Keep the mounted source file read-only; yt-dlp may rewrite its cookie jar.
+        cookie_path = Path(temp_dir) / "cookies.txt"
+        shutil.copy2(cookie_file, cookie_path)
+        options["cookiefile"] = str(cookie_path)
     elif Config.COOKIES.strip():
         cookie_path = Path(temp_dir) / "cookies.txt"
         cookie_path.write_text(Config.COOKIES, encoding="utf-8")
