@@ -8,9 +8,11 @@ services:
     environment:
       DOWNLOAD_LOCATION: /app/downloads
       SESSION_LOCATION: /app/sessions
+      COOKIES_FILE: /app/cookies.txt
     volumes:
       - songplay_downloads:/app/downloads
       - songplay_sessions:/app/sessions
+      - ./cookies.txt:/app/cookies.txt:ro
     init: true
     stop_grace_period: 30s
 
