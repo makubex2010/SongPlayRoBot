@@ -77,10 +77,12 @@ def _download_audio(query: str):
         "writethumbnail": True,
         "postprocessors": [{"key": "FFmpegThumbnailsConvertor", "format": "jpg"}],
     }
-    cookie_text = Config.COOKIES.strip()
-    if cookie_text:
+    cookie_file = Path(Config.COOKIES_FILE).expanduser()
+    if cookie_file.is_file() and cookie_file.stat().st_size > 0:
+        options["cookiefile"] = str(cookie_file)
+    elif Config.COOKIES.strip():
         cookie_path = Path(temp_dir) / "cookies.txt"
-        cookie_path.write_text(cookie_text, encoding="utf-8")
+        cookie_path.write_text(Config.COOKIES, encoding="utf-8")
         options["cookiefile"] = str(cookie_path)
 
     try:
@@ -168,8 +170,14 @@ async def cookie_check_handler(client, message):
     if not message.from_user or str(message.from_user.id) != admin_id:
         await message.reply_text("此功能僅供管理員使用。")
         return
-    configured = bool(Config.COOKIES.strip())
-    await message.reply_text("Cookies 已設定（未驗證有效性）。" if configured else "尚未設定 Cookies。")
+    cookie_file = Path(Config.COOKIES_FILE).expanduser()
+    file_configured = cookie_file.is_file() and cookie_file.stat().st_size > 0
+    configured = file_configured or bool(Config.COOKIES.strip())
+    source = "cookies.txt 檔案" if file_configured else ".env COOKIES" if configured else ""
+    await message.reply_text(
+        f"Cookies 已設定，來源：{source}（尚未驗證有效性）。"
+        if configured else "尚未設定 Cookies。"
+    )
 
 @app.on_message(filters.command("ytdlp_version") & filters.private)
 async def ytdlp_version_handler(client, message):
