@@ -26,6 +26,7 @@ class Config:
     DOWNLOAD_LOCATION = os.getenv("DOWNLOAD_LOCATION", "./downloads/")
     SESSION_LOCATION = os.getenv("SESSION_LOCATION", "./sessions/")
     COOKIES = os.getenv("COOKIES", "")
+    COOKIES_FILE = os.getenv("COOKIES_FILE", "/app/cookies.txt")
     MAX_CONCURRENT_DOWNLOADS = int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "2"))
     COMMUNITY_URL = os.getenv("COMMUNITY_URL", "https://t.me/PlayStationTw")
     COMMUNITY_BUTTON = os.getenv("COMMUNITY_BUTTON", "🎮 PlayStation 世界玩家會館 🎮")
